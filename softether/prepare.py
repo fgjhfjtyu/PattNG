@@ -52,3 +52,12 @@ if "${OPENSSL_ROOT}/include" not in cmake_text:
 # Keep native source and license files intact. The consuming root project supplies the
 # compileSdk/minSdk/targetSdk extra properties expected by this library's original build file.
 print(f"Prepared native SoftEther module at: {root}")
+
+# Write the SDK levels into the module itself, so it does not depend on root project properties.
+sdk = {"compileSdkVersion": "37", "minSdkVersion": "29", "targetSdkVersion": "37"}
+reference = re.compile(r"""rootProject\.ext(?:\.get\(\s*['"](\w+)['"]\s*\)|\[\s*['"](\w+)['"]\s*\]|\.(\w+))""")
+text = gradle_file.read_text(encoding="utf-8")
+text = reference.sub(lambda m: sdk.get(next(g for g in m.groups() if g), m.group(0)), text)
+gradle_file.write_text(text, encoding="utf-8")
+print("Module build.gradle after preparation:")
+print(text)
