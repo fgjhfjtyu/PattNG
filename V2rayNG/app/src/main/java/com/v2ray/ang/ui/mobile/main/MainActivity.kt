@@ -164,6 +164,7 @@ open class MainActivity : HelperBaseComponentActivity() {
             MainAction.TestCurrentServer -> handleLayoutTestClick()
             MainAction.ImportQRcode -> qrScanner.launch(Unit)
             MainAction.ImportConfigLocal -> importConfigLocal()
+            MainAction.OpenSstp -> startActivity(Intent(this, com.opensstp.android.MainActivity::class.java))
             is MainAction.ImportManually -> importManually(action.type)
             MainAction.RestartService -> LauncherManager.restartServiceOrStart(this, ::requestServiceStart)
             MainAction.LocateSelectedServer -> mainViewModel.triggerLocateSelectedServer()
