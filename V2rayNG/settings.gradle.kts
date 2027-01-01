@@ -27,3 +27,11 @@ val softEther = file("vendor/SoftEther-Android-Module")
 require(softEther.isDirectory) { "Run: bash bootstrap-softether.sh (repository root)" }
 include(":softether-client")
 project(":softether-client").projectDir = softEther
+
+
+// Set on the root project before any build script runs: the SoftEther module reads these.
+gradle.rootProject {
+    extensions.extraProperties.set("compileSdkVersion", 37)
+    extensions.extraProperties.set("minSdkVersion", 29)
+    extensions.extraProperties.set("targetSdkVersion", 37)
+}
