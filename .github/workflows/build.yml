@@ -48,6 +48,30 @@ jobs:
           --install "ndk;$NDK_VERSION"
         echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> $GITHUB_ENV
 
+    # settings.gradle.kts includes :softether-client and requires this module to
+    # exist before Gradle configures the project. The bootstrap also prepares
+    # OpenSSL headers and static libraries required by the module's CMake build.
+    - name: Bootstrap SoftEther Android module
+      run: |
+        set -euo pipefail
+        bash ./bootstrap-softether.sh
+        test -d V2rayNG/vendor/SoftEther-Android-Module
+        test -s V2rayNG/vendor/SoftEther-Android-Module/src/main/cpp/jniLibs/arm64-v8a/libssl.a
+        test -s V2rayNG/vendor/SoftEther-Android-Module/src/main/cpp/jniLibs/arm64-v8a/libcrypto.a
+
+    # The upstream module reads SDK levels from root project properties; write them in directly.
+    - name: Fix SoftEther SDK levels
+      run: |
+        python3 - <<'EOF'
+        import re, pathlib
+        f = pathlib.Path("V2rayNG/vendor/SoftEther-Android-Module/build.gradle")
+        s = f.read_text()
+        for name, value in (("compileSdkVersion", "37"), ("minSdkVersion", "29"), ("targetSdkVersion", "37")):
+            s = re.sub(r"""rootProject\.ext(\.get\(\s*['"]|\[\s*['"]|\.)""" + name + r"""(['"]\s*\)|['"]\s*\])?""", value, s)
+        f.write_text(s)
+        print(s)
+        EOF
+
     - name: Restore cached libhevtun
       id: cache-libhevtun-restore
       uses: actions/cache/restore@v6
@@ -59,7 +83,7 @@ jobs:
       if: steps.cache-libhevtun-restore.outputs.cache-hit != 'true'
       run: |
         bash compile-hevtun.sh
-    
+
     - name: Save libhevtun
       if: steps.cache-libhevtun-restore.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
@@ -183,7 +207,39 @@ jobs:
         distribution: 'temurin'
         java-version: '21'
 
+    # A release APK must have all four Android signing secrets. If none are configured,
+    # build a debug APK instead (it is signed with Android's default debug key and is installable).
+    # A partially configured keystore is treated as an error rather than silently producing
+    # an APK with an unexpected signature.
+    - name: Check Android signing configuration
+      id: android_signing
+      env:
+        KEYSTORE_BASE64: ${{ secrets.APP_KEYSTORE_BASE64 }}
+        KEYSTORE_PASSWORD: ${{ secrets.APP_KEYSTORE_PASSWORD }}
+        KEY_ALIAS: ${{ secrets.APP_KEYSTORE_ALIAS }}
+        KEY_PASSWORD: ${{ secrets.APP_KEY_PASSWORD }}
+        RELEASE_TAG: ${{ inputs.release_tag }}
+      run: |
+        set -euo pipefail
+        if [[ -z "$KEYSTORE_BASE64" && -z "$KEYSTORE_PASSWORD" && -z "$KEY_ALIAS" && -z "$KEY_PASSWORD" ]]; then
+          if [[ -n "$RELEASE_TAG" ]]; then
+            echo "::error::A release_tag was requested, but Android signing secrets are not configured. Add APP_KEYSTORE_BASE64, APP_KEYSTORE_PASSWORD, APP_KEYSTORE_ALIAS and APP_KEY_PASSWORD."
+            exit 1
+          fi
+          echo "signing_enabled=false" >> "$GITHUB_OUTPUT"
+          echo "build_type=debug" >> "$GITHUB_OUTPUT"
+          echo "::notice::Android signing secrets are absent; building installable Debug APKs with the default debug keystore."
+        elif [[ -n "$KEYSTORE_BASE64" && -n "$KEYSTORE_PASSWORD" && -n "$KEY_ALIAS" && -n "$KEY_PASSWORD" ]]; then
+          echo "signing_enabled=true" >> "$GITHUB_OUTPUT"
+          echo "build_type=release" >> "$GITHUB_OUTPUT"
+          echo "Android signing configuration is complete; building signed Release APKs."
+        else
+          echo "::error::Android signing secrets are only partially configured. Set all four APP_KEYSTORE_* secrets, or remove all four for a Debug build."
+          exit 1
+        fi
+
     - name: Decode Keystore
+      if: steps.android_signing.outputs.signing_enabled == 'true'
       uses: timheuer/base64-to-file@v2.0.0
       id: android_keystore
       with:
@@ -191,22 +247,50 @@ jobs:
         encodedString: ${{ secrets.APP_KEYSTORE_BASE64 }}
 
     - name: Build APK
+      env:
+        ANDROID_SIGNING_ENABLED: ${{ steps.android_signing.outputs.signing_enabled }}
+        ANDROID_BUILD_TYPE: ${{ steps.android_signing.outputs.build_type }}
+        ANDROID_KEYSTORE_FILE: ${{ steps.android_keystore.outputs.filePath }}
+        ANDROID_KEYSTORE_PASSWORD: ${{ secrets.APP_KEYSTORE_PASSWORD }}
+        ANDROID_KEY_ALIAS: ${{ secrets.APP_KEYSTORE_ALIAS }}
+        ANDROID_KEY_PASSWORD: ${{ secrets.APP_KEY_PASSWORD }}
+        RELEASE_TAG: ${{ inputs.release_tag }}
       run: |
-        cd ${{ github.workspace }}/V2rayNG
+        set -euo pipefail
+        cd "${{ github.workspace }}/V2rayNG"
         echo "sdk.dir=${ANDROID_HOME}" > local.properties
         chmod 755 gradlew
+        gradle_args=(-PNDK_VERSION="$NDK_VERSION" -PpattngVersion="$RELEASE_TAG")
         # The JVM unit tests are the only automated check of the Kotlin logic; a failure stops the
         # build before anything is assembled or signed.
-        ./gradlew :app:testPlaystoreDebugUnitTest -PNDK_VERSION="$NDK_VERSION"
-        ./gradlew licenseFdroidReleaseReport -PNDK_VERSION="$NDK_VERSION"
-        ./gradlew assembleRelease -PNDK_VERSION="$NDK_VERSION" -PpattngVersion="${{ inputs.release_tag }}" -Pandroid.injected.signing.store.file=${{ steps.android_keystore.outputs.filePath }} -Pandroid.injected.signing.store.password=${{ secrets.APP_KEYSTORE_PASSWORD }} -Pandroid.injected.signing.key.alias=${{ secrets.APP_KEYSTORE_ALIAS }} -Pandroid.injected.signing.key.password=${{ secrets.APP_KEY_PASSWORD }}
-    
+        ./gradlew :app:testPlaystoreDebugUnitTest "${gradle_args[@]}"
+        ./gradlew licenseFdroidReleaseReport "${gradle_args[@]}"
+        if [[ "$ANDROID_SIGNING_ENABLED" == "true" ]]; then
+          ./gradlew assembleRelease "${gradle_args[@]}" \
+            -Pandroid.injected.signing.store.file="$ANDROID_KEYSTORE_FILE" \
+            -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
+        else
+          ./gradlew assembleDebug "${gradle_args[@]}"
+        fi
+
     - name: Check the native libraries in the APKs
+      env:
+        APK_BUILD_TYPE: ${{ steps.android_signing.outputs.build_type }}
       run: |
+        set -euo pipefail
         # Looked into as ZIP files: every ABI the Aether core is built for has to carry the core, its
         # Psiphon client and its pluggable transport, and each APK's native files are listed for the record.
+        shopt -s nullglob
+        apk_dir="${{ github.workspace }}/V2rayNG/app/build/outputs/apk"
+        apks=("$apk_dir"/*/"$APK_BUILD_TYPE"/*.apk)
+        if (( ${#apks[@]} == 0 )); then
+          echo "::error::No $APK_BUILD_TYPE APKs were generated."
+          exit 1
+        fi
         status=0
-        for apk in ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*.apk; do
+        for apk in "${apks[@]}"; do
           entries=$(unzip -Z1 "$apk" | grep '^lib/' || true)
           echo "$(basename "$apk"):"
           echo "$entries" | sed 's/^/  /'
@@ -220,35 +304,35 @@ jobs:
             done
           done
         done
-        exit $status
+        exit "$status"
 
     - name: Upload arm64-v8a APK
       uses: actions/upload-artifact@v7
-      if: ${{  success() }}
+      if: ${{ success() }}
       with:
         name: arm64-v8a
-        path: ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*arm64-v8a*.apk
+        path: ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/${{ steps.android_signing.outputs.build_type }}/*arm64-v8a*.apk
 
     - name: Upload armeabi-v7a APK
       uses: actions/upload-artifact@v7
-      if: ${{  success() }}
+      if: ${{ success() }}
       with:
         name: armeabi-v7a
-        path: ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*armeabi-v7a*.apk
+        path: ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/${{ steps.android_signing.outputs.build_type }}/*armeabi-v7a*.apk
 
     - name: Upload x86 APK
       uses: actions/upload-artifact@v7
-      if: ${{  success() }}
+      if: ${{ success() }}
       with:
         name: x86-apk
-        path: ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*x86*.apk
+        path: ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/${{ steps.android_signing.outputs.build_type }}/*x86*.apk
 
     - name: Upload universal APK
       uses: actions/upload-artifact@v7
       if: ${{ success() }}
       with:
         name: universal-apk
-        path: ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*universal*.apk
+        path: ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/${{ steps.android_signing.outputs.build_type }}/*universal*.apk
 
   sign-and-release:
     needs: build
