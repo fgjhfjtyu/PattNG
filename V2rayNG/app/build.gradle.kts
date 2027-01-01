@@ -167,6 +167,11 @@ dependencies {
     // Core Libraries
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
 
+    // Open SSTP (SoftEther) engine
+    implementation(project(":softether-client"))
+    implementation("androidx.activity:activity-ktx:1.13.1")
+    implementation("androidx.security:security-crypto:1.1.0")
+
     // AndroidX Core Libraries
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
