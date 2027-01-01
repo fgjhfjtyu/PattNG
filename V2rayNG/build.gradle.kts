@@ -12,3 +12,8 @@ buildscript {
         classpath(libs.kotlin.gradle.plugin)
     }
 }
+
+// Read by the upstream SoftEther module's build script.
+extra["compileSdkVersion"] = 37
+extra["minSdkVersion"] = 29
+extra["targetSdkVersion"] = 37

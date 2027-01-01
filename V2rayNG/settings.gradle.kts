@@ -22,3 +22,8 @@ dependencyResolutionManagement {
 
 rootProject.name = "v2rayNG"
 include(":app")
+
+val softEther = file("vendor/SoftEther-Android-Module")
+require(softEther.isDirectory) { "Run: bash bootstrap-softether.sh (repository root)" }
+include(":softether-client")
+project(":softether-client").projectDir = softEther
